@@ -1,0 +1,664 @@
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { 
+  Plus, Minus, Wallet, Trash2, TrendingUp, TrendingDown, 
+  Briefcase, Coffee, Home, BookOpen, ShoppingBag, ArrowRight, 
+  Sparkles, Camera, X, Loader2, MessageSquare, Settings, AlertCircle,
+  ShoppingCart, Activity, Zap, AlertTriangle, Calendar, Wand2
+} from 'lucide-react';
+
+export default function App() {
+  const apiKey = ""; 
+
+  // --- STATE DỮ LIỆU ---
+  const [transactions, setTransactions] = useState(() => {
+    const saved = localStorage.getItem('sv_finance_data');
+    return saved ? JSON.parse(saved) : [
+      { id: 1, type: 'income', amount: 3000000, category: 'Gia đình', note: 'Ba mẹ gửi tháng này', date: new Date().toISOString() },
+      { id: 2, type: 'expense', amount: 50000, category: 'Ăn uống', note: 'Cơm trưa', date: new Date().toISOString() },
+    ];
+  });
+
+  // State ngân sách tháng (Object: { categoryName: limitAmount })
+  const [monthlyBudgets, setMonthlyBudgets] = useState(() => {
+    const saved = localStorage.getItem('sv_monthly_budgets');
+    return saved ? JSON.parse(saved) : {};
+  });
+
+  // State UI
+  const [showBudgetModal, setShowBudgetModal] = useState(false);
+  const [tempBudgets, setTempBudgets] = useState({});
+
+  const [amount, setAmount] = useState('');
+  const [note, setNote] = useState('');
+  const [category, setCategory] = useState('');
+  const [activeTab, setActiveTab] = useState('expense');
+  
+  // AI States
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [aiAdvice, setAiAdvice] = useState('');
+  const [showAdviceModal, setShowAdviceModal] = useState(false);
+  const [isScanning, setIsScanning] = useState(false);
+  const fileInputRef = useRef(null);
+  
+  // Magic Input State
+  const [showMagicInput, setShowMagicInput] = useState(false);
+  const [magicText, setMagicText] = useState('');
+  const [isMagicProcessing, setIsMagicProcessing] = useState(false);
+
+  // --- EFFECT LƯU DATA ---
+  useEffect(() => {
+    localStorage.setItem('sv_finance_data', JSON.stringify(transactions));
+  }, [transactions]);
+
+  useEffect(() => {
+    localStorage.setItem('sv_monthly_budgets', JSON.stringify(monthlyBudgets));
+  }, [monthlyBudgets]);
+
+  // --- DANH MỤC MỚI (7 MỤC) ---
+  const categories = {
+    expense: [
+      { id: 'market', name: 'Đi chợ', icon: <ShoppingCart size={18} />, color: 'text-orange-600 bg-orange-100' },
+      { id: 'food', name: 'Ăn uống', icon: <Coffee size={18} />, color: 'text-blue-600 bg-blue-100' },
+      { id: 'study', name: 'Học tập', icon: <BookOpen size={18} />, color: 'text-indigo-600 bg-indigo-100' },
+      { id: 'health', name: 'Sức khỏe', icon: <Activity size={18} />, color: 'text-red-600 bg-red-100' },
+      { id: 'shopping', name: 'Mua sắm', icon: <ShoppingBag size={18} />, color: 'text-pink-600 bg-pink-100' },
+      { id: 'utilities', name: 'Tiện ích', icon: <Zap size={18} />, color: 'text-yellow-600 bg-yellow-100' },
+      { id: 'emergency', name: 'Khẩn cấp', icon: <AlertTriangle size={18} />, color: 'text-gray-600 bg-gray-200' },
+    ],
+    income: [
+      { id: 'parttime', name: 'Làm thêm', icon: <Briefcase size={18} /> },
+      { id: 'family', name: 'Gia đình', icon: <Home size={18} /> },
+      { id: 'bonus', name: 'Thưởng/Khác', icon: <TrendingUp size={18} /> },
+    ]
+  };
+
+  // --- TÍNH TOÁN NGÂN SÁCH ---
+  const currentMonth = new Date().getMonth();
+  const currentYear = new Date().getFullYear();
+  const daysInMonth = new Date(currentYear, currentMonth + 1, 0).getDate();
+  const currentDay = new Date().getDate();
+  const daysLeft = daysInMonth - currentDay; // Số ngày còn lại
+
+  // Tổng hợp chi tiêu theo danh mục trong THÁNG NAY
+  const monthlyStats = useMemo(() => {
+    const stats = {};
+    
+    // Khởi tạo stats cho tất cả danh mục expense
+    categories.expense.forEach(cat => {
+      stats[cat.name] = { spent: 0, limit: monthlyBudgets[cat.name] || 0 };
+    });
+
+    // Cộng dồn chi tiêu
+    transactions.forEach(t => {
+      const tDate = new Date(t.date);
+      if (t.type === 'expense' && tDate.getMonth() === currentMonth && tDate.getFullYear() === currentYear) {
+        if (!stats[t.category]) {
+           stats[t.category] = { spent: 0, limit: 0 }; 
+        }
+        stats[t.category].spent += t.amount;
+      }
+    });
+
+    return stats;
+  }, [transactions, monthlyBudgets, currentMonth, currentYear]);
+
+  const totalBalance = useMemo(() => {
+     const income = transactions.filter(t => t.type === 'income').reduce((a, c) => a + c.amount, 0);
+     const expense = transactions.filter(t => t.type === 'expense').reduce((a, c) => a + c.amount, 0);
+     return income - expense;
+  }, [transactions]);
+
+  // --- GEMINI API ---
+  const handleAnalyzeFinances = async () => {
+    setShowAdviceModal(true);
+    if (aiAdvice) return;
+
+    setIsAnalyzing(true);
+    try {
+      const summary = {
+        month: `${currentMonth + 1}/${currentYear}`,
+        days_left: daysLeft,
+        balance: totalBalance,
+        budget_status: monthlyStats
+      };
+
+      const prompt = `
+        Bạn là quản lý tài chính cá nhân. Phân tích dữ liệu JSON ngân sách tháng này: ${JSON.stringify(summary)}
+        
+        Nhiệm vụ:
+        1. Cảnh báo những mục nào đang tiêu quá đà so với số ngày còn lại (Còn ${daysLeft} ngày).
+        2. Đưa ra 1 lời khuyên ngắn gọn để tối ưu tiền cho "Học tập" hoặc "Khẩn cấp".
+        3. Giọng văn nghiêm túc hơn một chút nhưng vẫn thân thiện. Dưới 100 từ.
+      `;
+
+      const response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
+        }
+      );
+
+      const data = await response.json();
+      if (data.candidates?.[0]?.content) {
+        setAiAdvice(data.candidates[0].content.parts[0].text);
+      } else {
+        setAiAdvice("Hệ thống bận, thử lại sau nhé! 😅");
+      }
+    } catch (error) {
+      setAiAdvice("Lỗi kết nối AI.");
+    } finally {
+      setIsAnalyzing(false);
+    }
+  };
+
+  const handleImageUpload = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    setIsScanning(true);
+    setActiveTab('expense');
+    try {
+      const reader = new FileReader();
+      reader.onloadend = async () => {
+        const base64Data = reader.result.split(',')[1];
+        const prompt = `Trích xuất hóa đơn JSON: {"amount": int, "note": string, "category": string}. Category thuộc: ["Đi chợ", "Ăn uống", "Học tập", "Sức khỏe", "Mua sắm", "Tiện ích", "Khẩn cấp"]`;
+        
+        const response = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: prompt }, { inlineData: { mimeType: file.type, data: base64Data } }] }],
+              generationConfig: { responseMimeType: "application/json" }
+            })
+          }
+        );
+        const data = await response.json();
+        const result = JSON.parse(data.candidates[0].content.parts[0].text);
+        if(result) {
+            setAmount(result.amount);
+            setNote(result.note);
+            setCategory(result.category);
+        }
+      };
+      reader.readAsDataURL(file);
+    } catch (error) { alert("Lỗi đọc ảnh"); } 
+    finally { setIsScanning(false); if (fileInputRef.current) fileInputRef.current.value = ''; }
+  };
+
+  // --- NEW FEATURE: MAGIC INPUT ---
+  const handleMagicInput = async (e) => {
+    e.preventDefault();
+    if (!magicText.trim()) return;
+    setIsMagicProcessing(true);
+
+    try {
+      const expenseCats = categories.expense.map(c => c.name).join(', ');
+      const incomeCats = categories.income.map(c => c.name).join(', ');
+      
+      const prompt = `
+        Phân tích câu văn tiếng Việt sau thành thông tin giao dịch tài chính dưới dạng JSON.
+        Câu văn: "${magicText}"
+        
+        Yêu cầu Output JSON:
+        {
+          "type": "income" hoặc "expense",
+          "amount": số tiền (number),
+          "category": tên danh mục chính xác nhất,
+          "note": trích xuất nội dung ngắn gọn
+        }
+        
+        Danh mục hợp lệ:
+        - Chi tiêu: [${expenseCats}]
+        - Thu nhập: [${incomeCats}]
+        
+        Quy tắc:
+        - Nếu 50k -> 50000.
+        - Nếu không rõ danh mục, hãy đoán danh mục phù hợp nhất dựa trên từ khóa (vd: phở -> Ăn uống, thuốc -> Sức khỏe).
+        - Chỉ trả về JSON thuần túy, không có markdown.
+      `;
+
+      const response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: { responseMimeType: "application/json" }
+          })
+        }
+      );
+
+      const data = await response.json();
+      const result = JSON.parse(data.candidates[0].content.parts[0].text);
+
+      if (result) {
+        setActiveTab(result.type);
+        setAmount(result.amount);
+        setCategory(result.category);
+        setNote(result.note);
+        setShowMagicInput(false);
+        setMagicText('');
+      }
+    } catch (error) {
+      console.error("Magic Input Error:", error);
+      alert("AI chưa hiểu câu này lắm, bạn thử diễn đạt lại xem sao nhé!");
+    } finally {
+      setIsMagicProcessing(false);
+    }
+  };
+
+  // --- HANDLERS ---
+  const handleAddTransaction = (e) => {
+    e.preventDefault();
+    if (!amount || !category) return;
+    const newTransaction = {
+      id: Date.now(),
+      type: activeTab,
+      amount: parseInt(amount),
+      category,
+      note,
+      date: new Date().toISOString()
+    };
+    setTransactions([newTransaction, ...transactions]);
+    setAmount(''); setNote(''); setCategory(''); 
+  };
+
+  const handleSaveBudgets = () => {
+    setMonthlyBudgets(tempBudgets);
+    setShowBudgetModal(false);
+  };
+
+  const formatMoney = (num) => new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(num);
+  const formatCompact = (num) => new Intl.NumberFormat('vi-VN', { notation: "compact", compactDisplay: "short" }).format(num);
+
+  const getProgressColor = (percent) => {
+    if (percent >= 100) return 'bg-rose-500';
+    if (percent >= 80) return 'bg-yellow-400';
+    return 'bg-emerald-500';
+  };
+
+  return (
+    <div className="min-h-screen bg-gray-50 font-sans text-gray-800 pb-20 md:pb-0 relative">
+      <div className="max-w-md mx-auto min-h-screen bg-white shadow-xl overflow-hidden flex flex-col relative">
+        
+        {/* Header - Tổng quan */}
+        <div className="bg-gradient-to-r from-indigo-700 to-purple-700 p-6 text-white pt-8 pb-12 relative">
+          <div className="flex justify-between items-start">
+            <div>
+              <p className="text-indigo-100 text-sm font-medium">Số dư hiện tại</p>
+              <h1 className="text-3xl font-bold mt-1">{formatMoney(totalBalance)}</h1>
+            </div>
+            <div className="flex gap-2">
+              <button 
+                onClick={() => { setTempBudgets(monthlyBudgets); setShowBudgetModal(true); }}
+                className="bg-white/20 hover:bg-white/30 p-2 rounded-full backdrop-blur-sm transition-all"
+                title="Cài đặt ngân sách tháng"
+              >
+                <Settings size={20} className="text-white" />
+              </button>
+              <button 
+                onClick={handleAnalyzeFinances}
+                className="bg-white/20 hover:bg-white/30 p-2 rounded-full backdrop-blur-sm transition-all flex items-center gap-2 pr-3"
+              >
+                <div className="bg-yellow-400 rounded-full p-1">
+                  <Sparkles size={16} className="text-yellow-900" />
+                </div>
+                <span className="text-xs font-bold text-white">AI</span>
+              </button>
+            </div>
+          </div>
+          
+          <div className="mt-4 flex items-center gap-2 text-indigo-100 text-sm bg-indigo-800/30 w-fit px-3 py-1 rounded-full">
+             <Calendar size={14} />
+             <span>Tháng {currentMonth + 1} • Còn {daysLeft} ngày</span>
+          </div>
+        </div>
+
+        {/* Dashboard Ngân Sách (Card nổi) */}
+        <div className="px-4 -mt-8 mb-4 relative z-10">
+          <div className="bg-white rounded-xl shadow-lg border border-gray-100 p-4 max-h-72 overflow-y-auto custom-scrollbar">
+            <h3 className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-3 sticky top-0 bg-white pb-2 border-b border-gray-50">
+              Tiến độ Ngân sách (Còn {daysLeft} ngày)
+            </h3>
+            
+            {Object.keys(monthlyStats).length === 0 ? (
+               <div className="text-center py-4 text-gray-400 text-sm">Chưa có dữ liệu chi tiêu</div>
+            ) : (
+              <div className="space-y-4">
+                {categories.expense.map((cat) => {
+                  const data = monthlyStats[cat.name] || { spent: 0, limit: 0 };
+                  if (data.limit === 0 && data.spent === 0) return null; // Ẩn nếu không có hoạt động
+                  
+                  const percent = data.limit > 0 ? (data.spent / data.limit) * 100 : (data.spent > 0 ? 100 : 0);
+                  const isOver = data.spent > data.limit && data.limit > 0;
+                  const remaining = data.limit - data.spent;
+                  // Tính tiền được tiêu trung bình mỗi ngày (nếu còn ngày)
+                  const dailyBudget = daysLeft > 0 ? (remaining > 0 ? remaining / daysLeft : 0) : 0;
+                  
+                  return (
+                    <div key={cat.id}>
+                      <div className="flex justify-between items-center mb-1">
+                        <div className="flex items-center gap-2">
+                          <div className={`p-1 rounded ${cat.color ? cat.color.replace('bg-', 'text-') : 'text-gray-500'}`}>
+                             {cat.icon}
+                          </div>
+                          <span className="text-sm font-medium text-gray-700">{cat.name}</span>
+                        </div>
+                        <div className="text-right">
+                          <span className={`text-xs font-bold ${isOver ? 'text-rose-600' : 'text-gray-800'}`}>
+                            {formatCompact(data.spent)}
+                          </span>
+                          <span className="text-[10px] text-gray-400 ml-1">
+                            / {data.limit > 0 ? formatCompact(data.limit) : '∞'}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="w-full bg-gray-100 rounded-full h-1.5 overflow-hidden">
+                        <div 
+                          className={`h-1.5 rounded-full transition-all ${getProgressColor(percent)}`} 
+                          style={{ width: `${Math.min(percent, 100)}%` }}
+                        ></div>
+                      </div>
+                      
+                      {/* Chi tiết mỗi ngày */}
+                      {data.limit > 0 && (
+                        <div className="flex justify-between mt-1.5 text-[10px] items-start bg-gray-50 p-1.5 rounded-md">
+                           <div className="flex flex-col">
+                             <span className="text-gray-500">Còn lại</span>
+                             <span className={`font-bold ${remaining < 0 ? 'text-rose-500' : 'text-emerald-600'}`}>
+                               {formatMoney(remaining)}
+                             </span>
+                           </div>
+                           {remaining > 0 && daysLeft > 0 && (
+                             <div className="flex flex-col items-end">
+                                <span className="text-gray-500">Mỗi ngày được tiêu</span>
+                                <span className="font-bold text-indigo-600">{formatMoney(dailyBudget)}</span>
+                             </div>
+                           )}
+                           {(remaining <= 0 || daysLeft <= 0) && (
+                             <div className="flex flex-col items-end">
+                                <span className="text-gray-500">Trạng thái</span>
+                                <span className="font-bold text-rose-500">Hết ngân sách</span>
+                             </div>
+                           )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+                <button 
+                  onClick={() => { setTempBudgets(monthlyBudgets); setShowBudgetModal(true); }}
+                  className="w-full py-2 text-xs text-indigo-600 font-medium bg-indigo-50 rounded-lg hover:bg-indigo-100 transition-colors mt-2"
+                >
+                  Điều chỉnh ngân sách
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Form nhập liệu */}
+        <div className="px-5 pt-2 pb-5 flex-shrink-0">
+           {/* Tab Thu/Chi */}
+           <div className="flex bg-gray-100 p-1 rounded-lg mb-4">
+            <button
+              onClick={() => setActiveTab('expense')}
+              className={`flex-1 py-2 text-sm font-medium rounded-md transition-all flex items-center justify-center gap-2 ${
+                activeTab === 'expense' ? 'bg-white text-rose-600 shadow-sm' : 'text-gray-500 hover:bg-gray-200'
+              }`}
+            >
+              <Minus size={16} /> Chi tiền
+            </button>
+            <button
+              onClick={() => setActiveTab('income')}
+              className={`flex-1 py-2 text-sm font-medium rounded-md transition-all flex items-center justify-center gap-2 ${
+                activeTab === 'income' ? 'bg-white text-emerald-600 shadow-sm' : 'text-gray-500 hover:bg-gray-200'
+              }`}
+            >
+              <Plus size={16} /> Thu tiền
+            </button>
+          </div>
+
+          <form onSubmit={handleAddTransaction} className="space-y-4">
+            {/* Input Tiền + Magic Button */}
+            <div className="relative flex items-center gap-2">
+                <div className="relative flex-1">
+                  <span className="absolute left-3 top-3.5 text-gray-400 font-semibold">₫</span>
+                  <input
+                    type="number"
+                    value={amount}
+                    onChange={(e) => setAmount(e.target.value)}
+                    placeholder="0"
+                    className="w-full pl-8 pr-12 py-3 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 text-lg font-bold text-gray-800"
+                  />
+                  <div className="absolute right-2 top-2">
+                    <input 
+                      type="file" 
+                      accept="image/*" 
+                      className="hidden" 
+                      ref={fileInputRef}
+                      onChange={handleImageUpload}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      disabled={isScanning}
+                      className="p-2 text-gray-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
+                    >
+                      {isScanning ? <Loader2 size={20} className="animate-spin text-indigo-600"/> : <Camera size={20} />}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Nút Magic Input */}
+                <button
+                  type="button"
+                  onClick={() => setShowMagicInput(true)}
+                  className="bg-gradient-to-br from-indigo-500 to-purple-600 text-white p-3.5 rounded-xl hover:shadow-lg hover:shadow-indigo-200 transition-all active:scale-95"
+                  title="Nhập nhanh bằng AI"
+                >
+                  <Wand2 size={24} />
+                </button>
+            </div>
+
+            {/* Grid chọn danh mục */}
+            <div className="grid grid-cols-4 gap-2">
+              {(activeTab === 'income' ? categories.income : categories.expense).map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setCategory(cat.name)}
+                  className={`p-1.5 rounded-lg text-[10px] font-medium border flex flex-col items-center gap-1 transition-all h-16 justify-center ${
+                    category === cat.name
+                      ? (activeTab === 'expense' ? 'border-rose-500 bg-rose-50 text-rose-700' : 'border-emerald-500 bg-emerald-50 text-emerald-700')
+                      : 'border-gray-100 bg-gray-50 text-gray-500 hover:bg-gray-100'
+                  }`}
+                >
+                  <div className={category === cat.name ? '' : (cat.color ? cat.color.replace('bg-', 'text-').split(' ')[0] : '')}>
+                    {cat.icon}
+                  </div>
+                  <span className="text-center leading-tight">{cat.name}</span>
+                </button>
+              ))}
+            </div>
+
+            {/* Note & Submit */}
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="Ghi chú..."
+                className="flex-1 px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 text-sm"
+              />
+              <button
+                type="submit"
+                disabled={!amount || !category}
+                className={`px-4 rounded-xl flex items-center justify-center transition-colors ${
+                  !amount || !category 
+                    ? 'bg-gray-200 text-gray-400 cursor-not-allowed' 
+                    : activeTab === 'expense' ? 'bg-rose-600 text-white hover:bg-rose-700' : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                }`}
+              >
+                <ArrowRight size={20} />
+              </button>
+            </div>
+          </form>
+        </div>
+
+        {/* Lịch sử giao dịch */}
+        <div className="flex-1 overflow-y-auto bg-gray-50 rounded-t-3xl border-t border-gray-100 p-5">
+          <h3 className="text-gray-500 text-xs font-bold uppercase tracking-wider mb-4">Giao dịch gần đây</h3>
+          <div className="space-y-3 pb-20">
+              {transactions.map((t) => {
+                const list = t.type === 'income' ? categories.income : categories.expense;
+                const catInfo = list.find(c => c.name === t.category) || { icon: <Wallet size={18}/> };
+                
+                return (
+                  <div key={t.id} className="bg-white p-3 rounded-xl shadow-sm border border-gray-100 flex items-center justify-between group">
+                    <div className="flex items-center gap-3">
+                      <div className={`p-2 rounded-full ${t.type === 'income' ? 'bg-emerald-100 text-emerald-600' : 'bg-gray-100 text-gray-600'}`}>
+                        {catInfo.icon}
+                      </div>
+                      <div>
+                        <p className="font-semibold text-sm text-gray-800">{t.category}</p>
+                        <p className="text-[10px] text-gray-400">
+                          {new Date(t.date).toLocaleDateString('vi-VN')} • {t.note}
+                        </p>
+                      </div>
+                    </div>
+                    <span className={`font-bold text-sm ${t.type === 'income' ? 'text-emerald-600' : 'text-rose-600'}`}>
+                       {t.type === 'income' ? '+' : '-'}{formatMoney(t.amount)}
+                    </span>
+                  </div>
+                );
+              })}
+              {transactions.length === 0 && <p className="text-center text-gray-400 text-sm">Chưa có giao dịch nào</p>}
+          </div>
+        </div>
+
+        {/* --- MODAL MAGIC INPUT --- */}
+        {showMagicInput && (
+          <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4 animate-in fade-in">
+             <div className="bg-white w-full max-w-sm rounded-2xl shadow-xl overflow-hidden animate-in zoom-in-95">
+                <div className="bg-gradient-to-r from-indigo-500 to-purple-600 p-4 text-white flex justify-between items-center">
+                   <div className="flex items-center gap-2">
+                     <Wand2 size={20} className="text-yellow-300" />
+                     <h3 className="font-bold">Nhập liệu Thần tốc</h3>
+                   </div>
+                   <button onClick={() => setShowMagicInput(false)}><X size={20} className="text-white/80"/></button>
+                </div>
+                
+                <div className="p-5">
+                   <p className="text-sm text-gray-600 mb-3">
+                     Nhập hoặc nói một câu tự nhiên, AI sẽ tự điền giúp bạn. <br/>
+                     <span className="text-xs text-gray-400 italic">Ví dụ: "Ăn phở 40k", "Mua sách hết 100 nghìn"</span>
+                   </p>
+                   
+                   <textarea
+                     className="w-full p-3 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 text-gray-800 bg-gray-50 h-24 resize-none"
+                     placeholder="Gõ vào đây..."
+                     value={magicText}
+                     onChange={(e) => setMagicText(e.target.value)}
+                     autoFocus
+                   ></textarea>
+
+                   <button 
+                     onClick={handleMagicInput}
+                     disabled={!magicText.trim() || isMagicProcessing}
+                     className="w-full mt-4 py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl flex items-center justify-center gap-2 transition-all disabled:opacity-50"
+                   >
+                     {isMagicProcessing ? <Loader2 size={20} className="animate-spin" /> : <Sparkles size={20} />}
+                     {isMagicProcessing ? 'AI đang đọc...' : 'Phân tích ngay'}
+                   </button>
+                </div>
+             </div>
+          </div>
+        )}
+
+        {/* --- MODAL CÀI ĐẶT NGÂN SÁCH --- */}
+        {showBudgetModal && (
+          <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4 animate-in fade-in">
+            <div className="bg-white w-full max-w-sm rounded-2xl shadow-xl overflow-hidden flex flex-col max-h-[80vh] animate-in zoom-in-95">
+              <div className="p-4 border-b border-gray-100 bg-gray-50 flex justify-between items-center">
+                 <h3 className="font-bold text-gray-800">Cài đặt Ngân sách Tháng</h3>
+                 <button onClick={() => setShowBudgetModal(false)}><X size={20} className="text-gray-400 hover:text-gray-600"/></button>
+              </div>
+              
+              <div className="p-4 overflow-y-auto flex-1 space-y-4">
+                 <p className="text-xs text-gray-500 bg-blue-50 p-2 rounded text-center">
+                   Nhập số tiền tối đa bạn muốn chi cho mỗi mục trong tháng này. Để 0 nếu không giới hạn.
+                 </p>
+                 {categories.expense.map((cat) => (
+                   <div key={cat.id} className="flex items-center gap-3">
+                      <div className={`p-2 rounded-lg ${cat.color || 'bg-gray-100'}`}>
+                        {cat.icon}
+                      </div>
+                      <div className="flex-1">
+                        <p className="text-sm font-medium text-gray-700">{cat.name}</p>
+                        <div className="relative mt-1">
+                          <input 
+                            type="number" 
+                            placeholder="0"
+                            className="w-full text-sm border-b border-gray-200 focus:border-indigo-500 outline-none py-1 font-medium"
+                            value={tempBudgets[cat.name] || ''}
+                            onChange={(e) => setTempBudgets({...tempBudgets, [cat.name]: parseInt(e.target.value) || 0})}
+                          />
+                          <span className="absolute right-0 top-1 text-xs text-gray-400">₫</span>
+                        </div>
+                      </div>
+                   </div>
+                 ))}
+              </div>
+
+              <div className="p-4 border-t border-gray-100 bg-gray-50">
+                <button 
+                  onClick={handleSaveBudgets}
+                  className="w-full py-3 text-white font-bold bg-indigo-600 rounded-xl hover:bg-indigo-700 shadow-lg shadow-indigo-200"
+                >
+                  Lưu Thiết Lập
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* --- AI ADVICE MODAL --- */}
+        {showAdviceModal && (
+          <div className="absolute inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-sm p-4 animate-in fade-in">
+            <div className="bg-white w-full max-w-sm rounded-2xl shadow-2xl overflow-hidden animate-in slide-in-from-bottom">
+              <div className="bg-gradient-to-r from-violet-600 to-indigo-600 p-4 text-white flex justify-between items-center">
+                <div className="flex items-center gap-2">
+                  <Sparkles size={20} className="text-yellow-300" />
+                  <h3 className="font-bold">Trợ lý Tài chính</h3>
+                </div>
+                <button onClick={() => setShowAdviceModal(false)}><X size={20} className="text-white/80"/></button>
+              </div>
+              <div className="p-6">
+                {isAnalyzing ? (
+                  <div className="flex flex-col items-center py-6 text-gray-500 gap-3">
+                    <Loader2 size={32} className="animate-spin text-violet-600" />
+                    <p className="text-sm">Đang xem xét ngân sách tháng...</p>
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                     <div className="flex gap-3">
+                        <div className="bg-violet-100 p-2 rounded-full h-fit"><MessageSquare size={20} className="text-violet-600"/></div>
+                        <p className="text-gray-700 text-sm leading-relaxed whitespace-pre-line">{aiAdvice}</p>
+                     </div>
+                     <button onClick={() => { setAiAdvice(''); handleAnalyzeFinances(); }} className="w-full py-2 bg-violet-50 text-violet-700 font-medium rounded-lg text-sm">Phân tích lại</button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+      </div>
+    </div>
+  );
+}
